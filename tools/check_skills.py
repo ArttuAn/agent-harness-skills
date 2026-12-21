@@ -31,40 +31,71 @@ REQUIRED_SECTIONS = [
     "## Verify",
 ]
 
-FENCE = re.compile(r"^```(\w+)?[ \t]*$")
+FENCE = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+HEADING = re.compile(r"^ {0,3}##(?:[ \t]+(.*))?$")
 # Placeholders are intentional in template code; blank them before compiling.
 PLACEHOLDER = re.compile(r"<[a-z][a-z0-9_.\- ]*>")
 
 
-def code_blocks(text: str, lang: str) -> list[tuple[int, str]]:
-    """Return (start_line, source) for each fenced block of the given language."""
+def markdown_parts(text: str, lang: str) -> tuple[dict[int, str], list[tuple[int, str]]]:
+    """Collect level-two headings and code blocks in a single pass over the fences."""
+    headings: dict[int, str] = {}
     blocks: list[tuple[int, str]] = []
+    fence = ""
+    in_comment = False
     current: list[str] | None = None
     start = 0
     for number, line in enumerate(text.splitlines(), 1):
+        if not fence and (in_comment or re.match(r"^ {0,3}<!--", line)):
+            in_comment = "-->" not in line
+            continue
         match = FENCE.match(line)
-        if match and current is None:
-            if (match.group(1) or "") == lang:
-                current, start = [], number + 1
-        elif line.strip() == "```" and current is not None:
-            blocks.append((start, "\n".join(current)))
-            current = None
+        if not fence:
+            if match:
+                indent, marker, info = match.groups()
+                # Backticks in the info string indicate an inline span, not a fence.
+                if marker.startswith("`") and "`" in info:
+                    continue
+                fence = marker
+                if info.split()[:1] == [lang]:
+                    current, start = [], number + 1
+            elif heading := HEADING.match(line):
+                title = re.sub(r"[ \t]+#+$", "", (heading.group(1) or "").rstrip())
+                headings[number] = "## " + title
+        elif match and match.group(2).startswith(fence) and not match.group(3).strip():
+            if current is not None:
+                blocks.append((start, "\n".join(current)))
+                current = None
+            fence = ""
         elif current is not None:
-            current.append(line)
-    return blocks
+            # A fenced block may be indented by up to three spaces.
+            leading = len(line) - len(line.lstrip(" "))
+            current.append(line[min(len(indent), leading):])
+    return headings, blocks
 
 
-def check_python(path: Path, text: str, errors: list[str]) -> int:
+def check_python(path: Path, text: str, errors: list[str], *, skill: bool = False) -> int:
     checked = 0
-    for start, source in code_blocks(text, "python"):
+    test_blocks: set[int] = set()
+    headings, blocks = markdown_parts(text, "python")
+    for start, source in blocks:
         checked += 1
         # `<package>` and friends are template slots, not syntax.
         cleaned = PLACEHOLDER.sub("PLACEHOLDER", source)
         try:
-            ast.parse(cleaned)
+            tree = ast.parse(cleaned)
         except SyntaxError as exc:
             line = start + (exc.lineno or 1) - 1
             errors.append(f"{path.relative_to(ROOT)}:{line}: python block does not parse — {exc.msg}")
+        else:
+            if skill and any(
+                isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name.startswith("test_")
+                for node in ast.walk(tree)
+            ):
+                test_blocks.add(start)
+    if skill:
+        check_sections(path, text, headings, test_blocks, errors)
     return checked
 
 
@@ -98,10 +129,21 @@ def check_frontmatter(path: Path, text: str, errors: list[str]) -> dict[str, str
     return fields
 
 
-def check_sections(path: Path, text: str, errors: list[str]) -> None:
+def check_sections(
+    path: Path, text: str, headings: dict[int, str], test_blocks: set[int], errors: list[str]
+) -> None:
     for section in REQUIRED_SECTIONS:
-        if section not in text:
+        present = section in headings.values() if section == "## Required tests" else section in text
+        if not present:
             errors.append(f"{path.relative_to(ROOT)}: missing required section '{section}'")
+
+    starts = list(headings)
+    for start, end in zip(starts, starts[1:] + [len(text.splitlines()) + 1]):
+        if headings[start] == "## Required tests" and not any(start < n < end for n in test_blocks):
+            errors.append(
+                f"{path.relative_to(ROOT)}:{start}: '## Required tests' needs a test_ function "
+                "in a python block"
+            )
 
 
 def main() -> int:
@@ -119,8 +161,7 @@ def main() -> int:
     for path in skills:
         text = path.read_text(encoding="utf-8")
         check_frontmatter(path, text, errors)
-        check_sections(path, text, errors)
-        total_blocks += check_python(path, text, errors)
+        total_blocks += check_python(path, text, errors, skill=True)
 
         command = COMMANDS / f"{path.parent.name}.md"
         if not command.exists():
