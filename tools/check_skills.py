@@ -6,13 +6,14 @@ the code blocks compile, the frontmatter loads in both IDEs, and each skill
 carries the sections that make it worth more than the model's own priors.
 This runs in CI and takes no network and no API key.
 
-    python3 tools/check_skills.py [--quiet]
+    python3 tools/check_skills.py [--quiet] [--json]
 """
 
 from __future__ import annotations
 
 import argparse
 import ast
+import json
 import re
 import sys
 from pathlib import Path
@@ -104,15 +105,41 @@ def check_sections(path: Path, text: str, errors: list[str]) -> None:
             errors.append(f"{path.relative_to(ROOT)}: missing required section '{section}'")
 
 
+def json_report(skills: int, python_blocks: int, errors: list[str]) -> None:
+    diagnostics = []
+    for error in errors:
+        # Validator messages start with a relative path and optional line.
+        # Split only the prefix: the message itself may contain colons.
+        location, _, message = error.partition(": ")
+        path, separator, number = location.rpartition(":")
+        line = int(number) if separator and number.isascii() and number.isdecimal() else None
+        diagnostics.append({
+            "path": Path(path if line is not None else location).as_posix(),
+            "line": line,
+            "message": message,
+        })
+    print(json.dumps({
+        "ok": not errors,
+        "skills": skills,
+        "python_blocks": python_blocks,
+        "errors": diagnostics,
+    }))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--json", action="store_true",
+                        help="Emit JSON instead of human output (takes precedence over --quiet).")
     args = parser.parse_args()
 
     errors: list[str] = []
     skills = sorted(p for p in SKILLS.glob("*/SKILL.md"))
     if not skills:
-        print("no skills found", file=sys.stderr)
+        if args.json:
+            json_report(0, 0, ["skills: no skills found"])
+        else:
+            print("no skills found", file=sys.stderr)
         return 1
 
     total_blocks = 0
@@ -131,6 +158,10 @@ def main() -> int:
 
     for path in sorted((ROOT / "references").glob("*.md")):
         total_blocks += check_python(path, path.read_text(encoding="utf-8"), errors)
+
+    if args.json:
+        json_report(len(skills), total_blocks, errors)
+        return 1 if errors else 0
 
     if errors:
         print(f"FAIL — {len(errors)} problem(s):\n")
