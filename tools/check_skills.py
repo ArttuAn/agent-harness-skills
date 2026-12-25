@@ -68,7 +68,9 @@ def check_python(path: Path, text: str, errors: list[str]) -> int:
     return checked
 
 
-def check_frontmatter(path: Path, text: str, errors: list[str]) -> dict[str, str]:
+def check_frontmatter(
+    path: Path, text: str, errors: list[str], *, is_command: bool = False
+) -> dict[str, str]:
     if not text.startswith("---\n"):
         errors.append(f"{path.relative_to(ROOT)}: missing YAML frontmatter")
         return {}
@@ -83,9 +85,13 @@ def check_frontmatter(path: Path, text: str, errors: list[str]) -> dict[str, str
             key, _, value = line.partition(":")
             fields[key.strip()] = value.strip().strip('"').strip("'")
 
-    for required in ("name", "description"):
-        if not fields.get(required):
+    required_fields = ("description", "argument-hint") if is_command else ("name", "description")
+    for required in required_fields:
+        if not fields.get(required, "").strip():
             errors.append(f"{path.relative_to(ROOT)}: frontmatter missing '{required}'")
+
+    if is_command:
+        return fields
 
     expected = f"harness-{path.parent.name}"
     if fields.get("name") not in (expected, path.parent.name):
@@ -127,7 +133,9 @@ def main() -> int:
             errors.append(f"skills/{path.parent.name}: no matching commands/{path.parent.name}.md")
 
     for path in sorted(COMMANDS.glob("*.md")):
-        total_blocks += check_python(path, path.read_text(encoding="utf-8"), errors)
+        text = path.read_text(encoding="utf-8")
+        check_frontmatter(path, text, errors, is_command=True)
+        total_blocks += check_python(path, text, errors)
 
     for path in sorted((ROOT / "references").glob("*.md")):
         total_blocks += check_python(path, path.read_text(encoding="utf-8"), errors)
