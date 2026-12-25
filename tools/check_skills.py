@@ -115,6 +115,15 @@ def main() -> int:
         print("no skills found", file=sys.stderr)
         return 1
 
+    readme = ROOT / "README.md"
+    if not readme.is_file():
+        errors.append("README.md: missing file")
+    else:
+        text = readme.read_text(encoding="utf-8")
+        for directory in sorted(SKILLS.iterdir()):
+            if directory.is_dir() and directory.name not in text:
+                errors.append(f"skills/{directory.name}: missing from README.md")
+
     total_blocks = 0
     for path in skills:
         text = path.read_text(encoding="utf-8")
