@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import re
 import sys
 from pathlib import Path
@@ -115,6 +116,7 @@ def main() -> int:
         print("no skills found", file=sys.stderr)
         return 1
 
+    check_command_blocks(COMMANDS, errors)
     total_blocks = 0
     for path in skills:
         text = path.read_text(encoding="utf-8")
@@ -142,6 +144,42 @@ def main() -> int:
         print(f"OK — {len(skills)} skills, {total_blocks} python blocks compiled, "
               f"{len(REQUIRED_SECTIONS)} required sections present in each")
     return 0
+
+
+def check_command_blocks(directory: Path, errors: list[str]) -> None:
+    r"""Compare the shared suffix byte for byte, ignoring command-specific text.
+
+    >>> from tempfile import TemporaryDirectory
+    >>> with TemporaryDirectory() as tmp:
+    ...     directory = Path(tmp)
+    ...     block = b"## Non-negotiables for every pattern\nAlways verify.\n"
+    ...     a, b = directory / "a.md", directory / "b.md"
+    ...     _ = a.write_bytes(block)
+    ...     _ = b.write_bytes(b"Intro\n" + block)
+    ...     errors = []
+    ...     check_command_blocks(directory, errors)
+    ...     assert not errors
+    ...     _ = b.write_bytes(block.replace(b"Always", b"Never"))
+    ...     check_command_blocks(directory, errors)
+    ...     assert "a.md vs b.md" in errors[0]
+    ...     errors.clear()
+    ...     _ = b.write_bytes(b"Intro only\n")
+    ...     check_command_blocks(directory, errors)
+    ...     assert "b.md: missing" in errors[0]
+    """
+    variants: dict[bytes, list[str]] = {}
+    for path in sorted(directory.glob("*.md")):
+        data = path.read_bytes()
+        heading = re.search(rb"^## Non-negotiables for every pattern\r?$", data, re.M)
+        if not heading:
+            errors.append(f"commands/{path.name}: missing '## Non-negotiables for every pattern'")
+            continue
+        digest = hashlib.sha256(data[heading.start():]).digest()
+        variants.setdefault(digest, []).append(path.name)
+
+    if len(variants) > 1:
+        groups = " vs ".join(", ".join(names) for names in variants.values())
+        errors.append(f"commands: 'Non-negotiables for every pattern' differs: {groups}")
 
 
 if __name__ == "__main__":
